@@ -11,10 +11,12 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Hai việc độc lập, chạy song song trên hai loại máy để không cùng kẹt khi một loại hết máy trống.
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 45
+  ipa:
+    name: Tạo file IPA
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -47,6 +49,22 @@ jobs:
           path: QuetTaiLieu.ipa
           if-no-files-found: error
 
+      - name: Tóm tắt lỗi
+        if: failure()
+        run: bash .github/summarize-errors.sh build.log
+
+  test:
+    name: Kiểm thử
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sinh dự án Xcode
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
       - name: Chạy kiểm thử trên iPhone giả lập
         run: |
           set -o pipefail
@@ -61,19 +79,6 @@ jobs:
             -destination "id=$DEVICE" -derivedDataPath build-test \
             | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Test Case|Executed|\*\* TEST'
 
-      # Gom lỗi vào một chú thích để xem ngay ở trang tóm tắt của lượt chạy.
       - name: Tóm tắt lỗi
         if: failure()
-        run: |
-          cat build.log test.log 2>/dev/null \
-            | grep -E 'error:|Fatal error|\*\* .* FAILED' | sed "s|$PWD/||g" | sort -u | head -60 > errors.txt || true
-          [ -s errors.txt ] || echo 'Không tìm thấy dòng lỗi, xem tệp logs.' > errors.txt
-          cat errors.txt
-          echo "::error title=Build iOS::$(sed 's/%/%25/g' errors.txt | awk '{printf "%s%%0A", $0}')"
-
-      - name: Lưu nhật ký khi có lỗi
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: logs
-          path: "*.log"
+        run: bash .github/summarize-errors.sh test.log
