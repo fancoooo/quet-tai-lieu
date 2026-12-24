@@ -15,6 +15,7 @@ concurrency:
 jobs:
   ipa:
     name: Tạo file IPA
+    # GitHub sẽ bỏ máy Intel trong năm 2027; khi đó đổi thành macos-26 hoặc mới hơn.
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
@@ -41,7 +42,9 @@ jobs:
           mkdir -p package/Payload
           cp -R build/Build/Products/Release-iphoneos/QuetTaiLieu.app package/Payload/
           (cd package && zip -qry ../QuetTaiLieu.ipa Payload)
-          ls -lh QuetTaiLieu.ipa
+          APP=package/Payload/QuetTaiLieu.app
+          value() { plutil -extract "$1" raw "$APP/Info.plist"; }
+          echo "::notice title=IPA::$(value CFBundleDisplayName) $(value CFBundleShortVersionString), $(value CFBundleIdentifier), iOS $(value MinimumOSVersion)+, $(lipo -archs "$APP/QuetTaiLieu"), camera: $(value NSCameraUsageDescription), icon: $(value CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName), $(du -h QuetTaiLieu.ipa | cut -f1)"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -78,6 +81,12 @@ jobs:
             -project QuetTaiLieu.xcodeproj -scheme QuetTaiLieu \
             -destination "id=$DEVICE" -derivedDataPath build-test \
             | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Test Case|Executed|\*\* TEST'
+
+      - name: Tóm tắt kết quả
+        run: |
+          grep -E "Ngôn ngữ OCR|Test Case .*(passed|failed|skipped)|Test skipped|Executed" test.log | sort -u > summary.txt
+          cat summary.txt
+          echo "::notice title=Kiểm thử::$(sed 's/%/%25/g' summary.txt | awk '{printf "%s%%0A", $0}')"
 
       - name: Tóm tắt lỗi
         if: failure()
