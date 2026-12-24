@@ -1,0 +1,79 @@
+name: Build iOS
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sinh dự án Xcode
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      # Chưa ký: Sideloadly sẽ ký bằng Apple ID của bạn lúc cài.
+      - name: Build cho iPhone
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project QuetTaiLieu.xcodeproj -scheme QuetTaiLieu \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E '(error|warning):|\*\* BUILD'
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir -p package/Payload
+          cp -R build/Build/Products/Release-iphoneos/QuetTaiLieu.app package/Payload/
+          (cd package && zip -qry ../QuetTaiLieu.ipa Payload)
+          ls -lh QuetTaiLieu.ipa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: QuetTaiLieu-ipa
+          path: QuetTaiLieu.ipa
+          if-no-files-found: error
+
+      - name: Chạy kiểm thử trên iPhone giả lập
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          phones = [d["udid"] for name in sorted(runtimes) if ".iOS-" in name
+                    for d in runtimes[name] if d["name"].startswith("iPhone")]
+          print(phones[-1])')
+          xcodebuild test \
+            -project QuetTaiLieu.xcodeproj -scheme QuetTaiLieu \
+            -destination "id=$DEVICE" -derivedDataPath build-test \
+            | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Test Case|Executed|\*\* TEST'
+
+      # Gom lỗi vào một chú thích để xem ngay ở trang tóm tắt của lượt chạy.
+      - name: Tóm tắt lỗi
+        if: failure()
+        run: |
+          cat build.log test.log 2>/dev/null \
+            | grep -E 'error:|Fatal error|\*\* .* FAILED' | sed "s|$PWD/||g" | sort -u | head -60 > errors.txt || true
+          [ -s errors.txt ] || echo 'Không tìm thấy dòng lỗi, xem tệp logs.' > errors.txt
+          cat errors.txt
+          echo "::error title=Build iOS::$(sed 's/%/%25/g' errors.txt | awk '{printf "%s%%0A", $0}')"
+
+      - name: Lưu nhật ký khi có lỗi
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: "*.log"
