@@ -68,6 +68,7 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      # Dịch có tối ưu như bản cài thật; không tối ưu thì xử lý ảnh chậm hàng chục lần và quá giờ.
       - name: Chạy kiểm thử trên iPhone giả lập
         run: |
           set -o pipefail
@@ -80,6 +81,7 @@ jobs:
           xcodebuild test \
             -project QuetTaiLieu.xcodeproj -scheme QuetTaiLieu \
             -destination "id=$DEVICE" -derivedDataPath build-test \
+            SWIFT_OPTIMIZATION_LEVEL=-O ENABLE_TESTABILITY=YES \
             | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Xoá mực|Test Case|Executed|\*\* TEST'
 
       - name: Tóm tắt kết quả
