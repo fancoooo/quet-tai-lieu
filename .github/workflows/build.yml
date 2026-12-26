@@ -24,8 +24,7 @@ jobs:
       - name: Sinh dự án Xcode
         run: |
           xcodebuild -version
-          brew install xcodegen
-          xcodegen generate
+          bash .github/generate-project.sh
 
       # Chưa ký: Sideloadly sẽ ký bằng Apple ID của bạn lúc cài.
       - name: Build cho iPhone
@@ -64,9 +63,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Sinh dự án Xcode
-        run: |
-          brew install xcodegen
-          xcodegen generate
+        run: bash .github/generate-project.sh
 
       # Dịch có tối ưu như bản cài thật; không tối ưu thì xử lý ảnh chậm hàng chục lần và quá giờ.
       - name: Chạy kiểm thử trên iPhone giả lập
