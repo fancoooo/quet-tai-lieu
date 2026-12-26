@@ -83,6 +83,7 @@ jobs:
             | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Xoá mực|Test Case|Executed|\*\* TEST'
 
       - name: Tóm tắt kết quả
+        if: always()
         run: |
           grep -E "Ngôn ngữ OCR|Xoá mực|Test Case .*(passed|failed|skipped)|Test skipped|Executed" test.log | sort -u > summary.txt
           cat summary.txt

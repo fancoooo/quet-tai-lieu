@@ -104,6 +104,23 @@ final class ImagingTests: XCTestCase {
         }
     }
 
+    /// Mọi kiểu màu đều không được để lộ vệt tối ở rìa trang đã nắn phẳng.
+    func testFlattenedPageHasNoDarkBorder() throws {
+        let white = TestImages.draw(CGSize(width: 1200, height: 1600)) { context in
+            context.setFillColor(UIColor.white.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 1200, height: 1600))
+        }
+        for filter in PageFilter.allCases {
+            for turns in 0..<4 {
+                let page = TestImages.pixels(of: try XCTUnwrap(
+                    ImageProcessor.render(original: white, quad: tilted, quarterTurns: turns, filter: filter)
+                ))
+                let dark = stride(from: 0, to: page.bytes.count, by: 4).filter { page.bytes[$0] < 230 }.count
+                XCTAssertEqual(dark, 0, "\(filter), xoay \(turns)")
+            }
+        }
+    }
+
     func testPaperEdgesAreDetected() throws {
         let found = try XCTUnwrap(ImageProcessor.detectQuad(in: photoOfPaper()))
         for (actual, expected) in zip(found.corners, tilted.corners) {

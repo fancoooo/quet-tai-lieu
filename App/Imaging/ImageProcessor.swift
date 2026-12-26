@@ -105,6 +105,7 @@ enum ImageProcessor {
         erasure: Erasure? = nil
     ) -> CGImage? {
         var image = CIImage(cgImage: original)
+        var isFlattened = false
         if let quad, quad != .full, quad.isUsable {
             let size = image.extent.size
             func point(_ corner: CGPoint) -> CGPoint {
@@ -116,7 +117,10 @@ enum ImageProcessor {
             correction.topRight = point(quad.topRight)
             correction.bottomRight = point(quad.bottomRight)
             correction.bottomLeft = point(quad.bottomLeft)
-            if let corrected = correction.outputImage { image = corrected }
+            if let corrected = correction.outputImage {
+                image = corrected
+                isFlattened = true
+            }
         }
 
         switch ((quarterTurns % 4) + 4) % 4 {
@@ -126,9 +130,8 @@ enum ImageProcessor {
         default: break
         }
 
-        // Sau khi nắn phẳng, kích thước có thể lẻ: bỏ một điểm ảnh ở rìa để không lộ viền trong suốt.
-        let extent = image.extent
-        let bounds = extent == extent.integral ? extent : extent.insetBy(dx: 1, dy: 1).integral
+        // Nắn phẳng để lại viền trong suốt ở rìa, lưu ra sẽ thành vệt đen: bỏ một điểm ảnh mỗi phía.
+        let bounds = isFlattened ? image.extent.insetBy(dx: 1, dy: 1).integral : image.extent
         guard let flat = context.createCGImage(image, from: bounds) else { return nil }
 
         guard let erasure, !erasure.isEmpty else { return enhance(flat, filter: filter) }
