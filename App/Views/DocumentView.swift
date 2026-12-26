@@ -21,6 +21,7 @@ struct DocumentView: View {
     @State private var showsCamera = false
     @State private var showsPhotos = false
     @State private var showsRename = false
+    @State private var showsErase = false
     @State private var newTitle = ""
     @State private var openedPage: ScanPage?
 
@@ -71,6 +72,17 @@ struct DocumentView: View {
             }
         }
         .fullScreenCover(item: $openedPage) { PageEditor(documentID: documentID, pageID: $0.id) }
+        .confirmationDialog(
+            "Xoá chữ viết tay ở mọi trang", isPresented: $showsErase, titleVisibility: .visible
+        ) {
+            Button("Xoá mực xanh") { eraseInk([.blue]) }
+            Button("Xoá mực xanh và mực đỏ") { eraseInk([.blue, .red]) }
+            Button("Lấy lại chữ viết tay") { eraseInk(nil) }
+            Button("Huỷ", role: .cancel) {}
+        } message: {
+            Text("Xoá mực đỏ sẽ xoá cả con dấu đỏ. Với bút đen hoặc bút chì, hãy mở từng trang, "
+                + "chọn Xoá viết tay rồi tô lên nét chữ.")
+        }
         .alert("Đổi tên tài liệu", isPresented: $showsRename) {
             TextField("Tên tài liệu", text: $newTitle)
             Button("Lưu") { store.rename(documentID, to: newTitle) }
@@ -127,6 +139,8 @@ struct DocumentView: View {
                     newTitle = document.title
                     showsRename = true
                 }
+                Button("Xoá chữ viết tay", systemImage: "eraser") { showsErase = true }
+                    .disabled(document.pages.isEmpty)
                 Button("Nhận dạng chữ lại", systemImage: "arrow.clockwise") { store.recognizeAgain(documentID) }
                 Divider()
                 Button("Gửi file văn bản (.txt)", systemImage: "doc.plaintext") {
@@ -164,6 +178,10 @@ struct DocumentView: View {
         .padding(.vertical, 10)
         .background(.bar)
         .disabled(document.pages.isEmpty)
+    }
+
+    private func eraseInk(_ colors: Set<InkColor>?) {
+        Task { await store.eraseInk(colors, in: documentID) }
     }
 
     private func export(byMail: Bool) {

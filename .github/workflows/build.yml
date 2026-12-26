@@ -80,11 +80,11 @@ jobs:
           xcodebuild test \
             -project QuetTaiLieu.xcodeproj -scheme QuetTaiLieu \
             -destination "id=$DEVICE" -derivedDataPath build-test \
-            | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Test Case|Executed|\*\* TEST'
+            | tee test.log | grep -E 'error:|Ngôn ngữ OCR|Xoá mực|Test Case|Executed|\*\* TEST'
 
       - name: Tóm tắt kết quả
         run: |
-          grep -E "Ngôn ngữ OCR|Test Case .*(passed|failed|skipped)|Test skipped|Executed" test.log | sort -u > summary.txt
+          grep -E "Ngôn ngữ OCR|Xoá mực|Test Case .*(passed|failed|skipped)|Test skipped|Executed" test.log | sort -u > summary.txt
           cat summary.txt
           echo "::notice title=Kiểm thử::$(sed 's/%/%25/g' summary.txt | awk '{printf "%s%%0A", $0}')"
 

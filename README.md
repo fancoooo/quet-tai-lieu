@@ -8,12 +8,21 @@
 | --- | --- |
 | Nhận diện mép giấy, cắt | Tự động khi quét bằng camera và khi chọn ảnh có sẵn; kéo lại bốn góc bằng **Cắt lại** |
 | Chỉnh màu, tương phản, khử bóng | Tự động; đổi được giữa Màu rõ nét, Xám, Đen trắng, Ảnh gốc |
+| Xoá chữ viết tay | Tự xoá mực xanh, đỏ, xanh lá mà giữ chữ in; bút đen và bút chì thì tô bằng **Bút xoá**. Ảnh gốc luôn được giữ để lấy lại |
 | Trích xuất chữ | Tiếng Việt và các ngôn ngữ iOS hỗ trợ, chạy ngay trên máy, không cần mạng |
 | Gộp nhiều ảnh thành PDF | Quét nhiều trang hoặc chọn tối đa 50 ảnh một lần; kéo thả để đổi thứ tự |
 | PDF tìm kiếm được | PDF có lớp chữ ẩn, bôi đen và tìm kiếm được |
 | Gửi email, Zalo | Nút **Email** đính kèm sẵn PDF; nút **Gửi PDF** mở bảng chia sẻ của iOS để chọn Zalo |
 
 Chưa có: tự động đồng bộ lên đám mây. Muốn lưu lên iCloud Drive, bấm **Gửi PDF** rồi chọn **Lưu vào Tệp**.
+
+### Xoá chữ viết tay
+
+- **Một trang:** mở trang, bấm **Xoá viết tay**. Mực xanh được xoá sẵn; bật thêm **Mực đỏ** hoặc **Xanh lá** nếu cần. Với bút đen, bút chì hoặc chỗ còn sót, chọn **Bút xoá** rồi tô lên. **Lấy lại** để khôi phục chỗ vừa tô.
+- **Cả tài liệu:** mở tài liệu, bấm **⋯ › Xoá chữ viết tay**.
+- **Tự động cho trang mới:** bật **Cài đặt › Tự xoá mực bút xanh**.
+
+App phân biệt theo màu mực, nên chữ in, logo màu xanh cũng bị xoá theo mực xanh, và con dấu đỏ bị xoá theo mực đỏ. Dùng **Lấy lại** để giữ những chỗ đó.
 
 ## Cài lên iPhone từ máy Windows
 
@@ -53,7 +62,7 @@ Vuốt hàng biểu tượng ứng dụng sang trái, bấm **Thêm** và bật 
 
 ## Cấu trúc mã
 
-- `App/Imaging`: tìm mép giấy, nắn phẳng, khử bóng
+- `App/Imaging`: tìm mép giấy, nắn phẳng, khử bóng, xoá mực bút
 - `App/OCR`: nhận dạng chữ
 - `App/PDF`: gộp trang và tạo PDF
 - `App/Storage`: lưu tài liệu, cài đặt

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Xem lớn một trang, đổi kiểu màu, xoay, cắt lại.
+/// Xem lớn một trang, đổi kiểu màu, xoay, cắt lại, xoá chữ viết tay.
 struct PageEditor: View {
     @EnvironmentObject private var store: DocumentStore
     @Environment(\.dismiss) private var dismiss
@@ -9,6 +9,7 @@ struct PageEditor: View {
     let pageID: UUID
 
     @State private var showsCrop = false
+    @State private var showsErase = false
     @State private var confirmsDelete = false
     @State private var editFailed = false
     @State private var zoom: CGFloat = 1
@@ -80,6 +81,7 @@ struct PageEditor: View {
                     tool("Xoay trái", "rotate.left") { rotate(by: 3) }
                     tool("Xoay phải", "rotate.right") { rotate(by: 1) }
                     tool("Cắt lại", "crop") { showsCrop = true }
+                    tool("Xoá viết tay", "eraser") { showsErase = true }
                 }
             }
             .padding()
@@ -89,6 +91,13 @@ struct PageEditor: View {
             CropView(url: store.files.original(documentID, pageID), initial: page.quad ?? .full) { quad in
                 edit { $0.quad = quad == .full ? nil : quad }
             }
+        }
+        .fullScreenCover(isPresented: $showsErase) { eraser(page) }
+    }
+
+    private func eraser(_ page: ScanPage) -> some View {
+        EraseView(url: store.files.original(documentID, pageID), page: page) { erasure in
+            edit { $0.erasure = erasure }
         }
     }
 

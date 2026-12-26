@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(AppSettings.ocrLanguageKey) private var language = AppSettings.defaultLanguage
+    @AppStorage(AppSettings.erasesInkKey) private var erasesInk = false
     @AppStorage(AppSettings.pageSizeKey) private var pageSize = PDFPageSize.a4
     @AppStorage(AppSettings.qualityKey) private var quality = PDFQuality.high
 
@@ -17,6 +18,15 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Tự xoá mực bút xanh", isOn: $erasesInk)
+                } header: {
+                    Text("Chữ viết tay")
+                } footer: {
+                    Text("Áp dụng cho trang mới, xoá cả chữ ký và hình in màu xanh. Ảnh gốc vẫn được giữ: "
+                        + "mở trang và chọn Xoá viết tay để chỉnh hoặc lấy lại.")
+                }
+
                 Section {
                     Picker("Ngôn ngữ", selection: $language) {
                         Text("Tiếng Việt").tag(AppSettings.defaultLanguage)

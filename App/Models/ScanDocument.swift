@@ -49,6 +49,39 @@ struct Quad: Codable, Equatable, Sendable {
     }
 }
 
+/// Màu mực bút có thể tự nhận ra để xoá. Bút đen, bút chì cùng màu chữ in nên phải tô tay.
+enum InkColor: String, Codable, CaseIterable, Identifiable, Sendable {
+    case blue, red, green
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .blue: return "Mực xanh"
+        case .red: return "Mực đỏ"
+        case .green: return "Xanh lá"
+        }
+    }
+}
+
+/// Một nét tô tay để xoá, hoặc để lấy lại chỗ đã xoá.
+struct BrushStroke: Codable, Equatable, Sendable {
+    /// Toạ độ 0...1 trên ảnh gốc, để vẫn đúng chỗ khi trang bị cắt lại hoặc xoay.
+    var points: [CGPoint]
+    /// Bề rộng nét so với cạnh dài của ảnh gốc.
+    var width: CGFloat
+    var restores = false
+}
+
+/// Phần chữ viết tay cần xoá khỏi trang. Ảnh gốc không đổi nên lúc nào cũng lấy lại được.
+struct Erasure: Codable, Equatable, Sendable {
+    var colors: Set<InkColor> = []
+    /// Theo thứ tự đã tô; nét sau đè lên nét trước.
+    var strokes: [BrushStroke] = []
+
+    var isEmpty: Bool { colors.isEmpty && strokes.isEmpty }
+}
+
 /// Một dòng chữ nhận dạng được. `box` có toạ độ 0...1, gốc ở góc trên bên trái.
 struct TextLine: Codable, Equatable, Sendable {
     var text: String
@@ -62,10 +95,17 @@ struct ScanPage: Codable, Identifiable, Equatable, Sendable {
     /// Số lần xoay 90° theo chiều kim đồng hồ (0...3).
     var quarterTurns = 0
     var filter: PageFilter = .color
+    /// `nil` nghĩa là giữ nguyên chữ viết tay.
+    var erasure: Erasure?
     /// `nil` nghĩa là chưa nhận dạng chữ.
     var lines: [TextLine]?
     /// Tăng mỗi lần ảnh thay đổi, để bỏ kết quả OCR đã cũ và làm mới ảnh trên màn hình.
     var revision = 0
+
+    /// Hai phiên bản của trang có cùng chữ ở cùng vị trí, nên dùng chung được kết quả nhận dạng.
+    func hasSameText(as other: ScanPage) -> Bool {
+        quad == other.quad && quarterTurns == other.quarterTurns && erasure == other.erasure
+    }
 
     var text: String {
         (lines ?? []).map(\.text).joined(separator: "\n")

@@ -97,7 +97,13 @@ enum ImageProcessor {
 
     // MARK: - Tạo trang hoàn chỉnh
 
-    static func render(original: CGImage, quad: Quad?, quarterTurns: Int, filter: PageFilter) -> CGImage? {
+    static func render(
+        original: CGImage,
+        quad: Quad?,
+        quarterTurns: Int,
+        filter: PageFilter,
+        erasure: Erasure? = nil
+    ) -> CGImage? {
         var image = CIImage(cgImage: original)
         if let quad, quad != .full, quad.isUsable {
             let size = image.extent.size
@@ -124,13 +130,81 @@ enum ImageProcessor {
         let extent = image.extent
         let bounds = extent == extent.integral ? extent : extent.insetBy(dx: 1, dy: 1).integral
         guard let flat = context.createCGImage(image, from: bounds) else { return nil }
-        return enhance(flat, filter: filter)
+
+        guard let erasure, !erasure.isEmpty else { return enhance(flat, filter: filter) }
+        var erasing = PaperCleaner.Erasing(colors: erasure.colors)
+        if !erasure.strokes.isEmpty {
+            guard let brush = brushMask(
+                erasure.strokes,
+                geometry: PageGeometry(quad: quad, quarterTurns: quarterTurns),
+                originalSide: CGFloat(max(original.width, original.height)),
+                width: flat.width,
+                height: flat.height
+            ) else { return nil }
+            erasing.brush = brush
+        }
+        return enhance(flat, filter: filter, erasing: erasing)
     }
 
-    static func enhance(_ image: CGImage, filter: PageFilter) -> CGImage? {
+    /// Vẽ các nét tô tay thành mặt nạ khớp từng điểm ảnh của trang.
+    private static func brushMask(
+        _ strokes: [BrushStroke],
+        geometry: PageGeometry,
+        originalSide: CGFloat,
+        width: Int,
+        height: Int
+    ) -> [UInt8]? {
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ), let data = context.data else { return nil }
+
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setShouldAntialias(false)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        // CoreGraphics đặt gốc ở góc dưới bên trái.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        for stroke in strokes {
+            let points = stroke.points.map { point -> CGPoint in
+                let place = geometry.toPage(point)
+                return CGPoint(x: place.x * CGFloat(width), y: place.y * CGFloat(height))
+            }
+            guard let first = points.first else { continue }
+            let size = max(1, stroke.width * originalSide)
+            let gray: CGFloat = stroke.restores ? 0.5 : 1
+            context.setFillColor(gray: gray, alpha: 1)
+            context.setStrokeColor(gray: gray, alpha: 1)
+            // Chấm tròn ở đầu nét, để chạm một cái cũng có tác dụng.
+            context.fillEllipse(in: CGRect(x: first.x - size / 2, y: first.y - size / 2, width: size, height: size))
+            if points.count > 1 {
+                context.setLineWidth(size)
+                context.addLines(between: points)
+                context.strokePath()
+            }
+        }
+
+        // Đổi sang hai mức cố định, không phụ thuộc cách CoreGraphics làm tròn mức xám.
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        return (0..<width * height).map { index in
+            let value = bytes[index]
+            if value > 200 { return PaperCleaner.Erasing.erased }
+            return value > 50 ? PaperCleaner.Erasing.kept : 0
+        }
+    }
+
+    static func enhance(
+        _ image: CGImage,
+        filter: PageFilter,
+        erasing: PaperCleaner.Erasing? = nil
+    ) -> CGImage? {
         let output: PaperCleaner.Output
         switch filter {
-        case .original: return image
+        case .original:
+            guard erasing != nil else { return image }
+            output = .untouched
         case .color: output = .color
         case .grayscale: output = .grayscale
         case .blackWhite: output = .blackWhite
@@ -160,7 +234,8 @@ enum ImageProcessor {
             width: image.width,
             height: image.height,
             bytesPerRow: bitmap.bytesPerRow,
-            output: output
+            output: output,
+            erasing: erasing
         )
         return bitmap.makeImage()
     }

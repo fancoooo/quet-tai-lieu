@@ -75,6 +75,7 @@ final class DocumentStore: ObservableObject {
         guard count > 0, busyMessage == nil else { return nil }
         let documentID = existing ?? UUID()
         let files = self.files
+        let erasure = AppSettings.erasesInkOnScan ? Erasure(colors: [.blue]) : nil
         var pages: [ScanPage] = []
 
         do {
@@ -90,7 +91,9 @@ final class DocumentStore: ObservableObject {
             busyMessage = "Đang xử lý trang \(index + 1)/\(count)…"
             guard let source = await image(index) else { continue }
             let page = await Task.detached(priority: .userInitiated) {
-                Self.makePage(from: source, document: documentID, files: files, detectEdges: detectEdges)
+                Self.makePage(
+                    from: source, document: documentID, files: files, detectEdges: detectEdges, erasure: erasure
+                )
             }.value
             if let page { pages.append(page) }
         }
@@ -119,10 +122,12 @@ final class DocumentStore: ObservableObject {
         from source: CGImage,
         document: UUID,
         files: PageFiles,
-        detectEdges: Bool
+        detectEdges: Bool,
+        erasure: Erasure?
     ) -> ScanPage? {
         autoreleasepool {
             var page = ScanPage()
+            page.erasure = erasure
             guard let original = ImageProcessor.jpegData(from: source, quality: 0.9) else { return nil }
             do {
                 try original.write(to: files.original(document, page.id), options: .atomic)
@@ -146,7 +151,8 @@ final class DocumentStore: ObservableObject {
     ) -> Bool {
         guard
             let image = ImageProcessor.render(
-                original: source, quad: page.quad, quarterTurns: page.quarterTurns, filter: page.filter
+                original: source, quad: page.quad, quarterTurns: page.quarterTurns, filter: page.filter,
+                erasure: page.erasure
             ),
             let data = ImageProcessor.jpegData(from: image, quality: 0.8)
         else { return false }
@@ -155,22 +161,53 @@ final class DocumentStore: ObservableObject {
 
     // MARK: - Chỉnh sửa trang
 
-    /// Thay đổi cách cắt, xoay hoặc chỉnh màu rồi tạo lại ảnh từ bản gốc.
+    /// Thay đổi cách cắt, xoay, chỉnh màu hoặc xoá chữ viết tay rồi tạo lại ảnh từ bản gốc.
     /// - Returns: `false` nếu không tạo được ảnh mới; trang khi đó giữ nguyên như cũ.
     @discardableResult
     func editPage(_ pageID: UUID, in documentID: UUID, _ change: (inout ScanPage) -> Void) async -> Bool {
-        guard
-            busyMessage == nil,
-            let current = document(documentID)?.pages.first(where: { $0.id == pageID })
-        else { return true }
+        guard busyMessage == nil else { return true }
+        busyMessage = "Đang chỉnh trang…"
+        defer { busyMessage = nil }
+        return await rebuildPage(pageID, in: documentID, change)
+    }
+
+    /// Xoá mực các màu này ở mọi trang; `nil` là lấy lại toàn bộ chữ viết tay.
+    func eraseInk(_ colors: Set<InkColor>?, in documentID: UUID) async {
+        guard busyMessage == nil, let pages = document(documentID)?.pages else { return }
+        defer { busyMessage = nil }
+        var failures = 0
+        for (index, page) in pages.enumerated() {
+            busyMessage = "Đang xử lý trang \(index + 1)/\(pages.count)…"
+            let succeeded = await rebuildPage(page.id, in: documentID) { page in
+                guard let colors else {
+                    page.erasure = nil
+                    return
+                }
+                // Giữ lại những chỗ đã tô tay.
+                var erasure = page.erasure ?? Erasure()
+                erasure.colors = colors
+                page.erasure = erasure
+            }
+            if !succeeded { failures += 1 }
+        }
+        if failures > 0 {
+            errorMessage = "Có \(failures) trang không xử lý được và vẫn giữ nguyên như trước."
+        }
+    }
+
+    private func rebuildPage(
+        _ pageID: UUID,
+        in documentID: UUID,
+        _ change: (inout ScanPage) -> Void
+    ) async -> Bool {
+        guard let current = document(documentID)?.pages.first(where: { $0.id == pageID }) else { return true }
         var page = current
         change(&page)
         guard page != current else { return true }
         page.revision += 1
         // Chỉ đổi màu thì chữ và vị trí chữ không đổi, khỏi nhận dạng lại.
-        if page.quad != current.quad || page.quarterTurns != current.quarterTurns { page.lines = nil }
+        if !page.hasSameText(as: current) { page.lines = nil }
 
-        busyMessage = "Đang chỉnh trang…"
         let files = self.files
         let edited = page
         let succeeded = await Task.detached(priority: .userInitiated) {
@@ -181,16 +218,12 @@ final class DocumentStore: ObservableObject {
                 return Self.writeResult(of: edited, source: source, document: documentID, files: files)
             }
         }.value
-        busyMessage = nil
-
         guard succeeded else { return false }
         update(documentID) { document in
             guard let index = document.pages.firstIndex(where: { $0.id == pageID }) else { return }
             var result = edited
             // OCR có thể vừa xong trong lúc đổi màu; đừng làm mất kết quả đó.
-            if result.quad == current.quad, result.quarterTurns == current.quarterTurns {
-                result.lines = document.pages[index].lines
-            }
+            if result.hasSameText(as: current) { result.lines = document.pages[index].lines }
             document.pages[index] = result
         }
         recognizePendingPages()
@@ -261,9 +294,8 @@ final class DocumentStore: ObservableObject {
         update(documentID, touch: false) { document in
             guard
                 let index = document.pages.firstIndex(where: { $0.id == page.id }),
-                // Trang đã bị cắt hoặc xoay trong lúc nhận dạng thì kết quả này không còn đúng.
-                document.pages[index].quad == page.quad,
-                document.pages[index].quarterTurns == page.quarterTurns
+                // Trang đã bị cắt, xoay hoặc xoá chữ trong lúc nhận dạng thì kết quả này không còn đúng.
+                document.pages[index].hasSameText(as: page)
             else { return }
             document.pages[index].lines = lines
         }

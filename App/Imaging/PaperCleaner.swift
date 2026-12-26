@@ -6,7 +6,19 @@ import Foundation
 /// lớp nền đó. Phần giấy trở thành trắng đều, còn mực và con dấu giữ được màu.
 enum PaperCleaner {
     enum Output {
-        case color, grayscale, blackWhite
+        /// `untouched` chỉ xoá nét bút, phần còn lại của ảnh giữ nguyên.
+        case color, grayscale, blackWhite, untouched
+    }
+
+    /// Những gì cần xoá khỏi trang.
+    struct Erasing {
+        /// Giá trị trong `brush`: tô để xoá, và tô để giữ lại.
+        static let erased: UInt8 = 255
+        static let kept: UInt8 = 128
+
+        var colors: Set<InkColor>
+        /// Một byte mỗi điểm ảnh; `nil` nếu không tô tay.
+        var brush: [UInt8]?
     }
 
     /// Xử lý tại chỗ. `pixels` có 4 byte mỗi điểm ảnh, thứ tự R, G, B, X.
@@ -15,55 +27,140 @@ enum PaperCleaner {
         width: Int,
         height: Int,
         bytesPerRow: Int,
-        output: Output
+        output: Output,
+        erasing: Erasing? = nil
     ) {
         guard width > 0, height > 0 else { return }
-        let grid = estimateBackground(pixels: pixels, width: width, height: height, bytesPerRow: bytesPerRow)
+        let paper = Paper(
+            grid: estimateBackground(pixels: pixels, width: width, height: height, bytesPerRow: bytesPerRow),
+            width: width
+        )
+        // 0 là giữ nguyên, 1...255 là độ sáng mới so với giấy trắng.
+        let replacements = erasing.map {
+            findErased($0, pixels: pixels, width: width, height: height, bytesPerRow: bytesPerRow, paper: paper)
+        }
         let tone = output == .blackWhite
             ? toneCurve(black: 0.58, white: 0.76, gamma: 1)
             : toneCurve(black: 0.10, white: 0.88, gamma: 1.15)
 
-        // Vị trí nội suy theo chiều ngang giống nhau ở mọi hàng nên chỉ tính một lần.
-        let samples = (0..<width).map { grid.sample($0, count: grid.columns) }
-        let leftColumn = samples.map { $0.low * 3 }
-        let rightColumn = samples.map { $0.high * 3 }
-        let columnWeight = samples.map { $0.weight }
-
-        let rowsPerStrip = 64
-        let strips = (height + rowsPerStrip - 1) / rowsPerStrip
-        DispatchQueue.concurrentPerform(iterations: strips) { strip in
-            var line = [Float](repeating: 0, count: grid.columns * 3)
-            for y in (strip * rowsPerStrip)..<min(height, (strip + 1) * rowsPerStrip) {
-                let sample = grid.sample(y, count: grid.rows)
-                let top = sample.low * grid.columns * 3
-                let bottom = sample.high * grid.columns * 3
-                for index in 0..<line.count {
-                    line[index] = grid.values[top + index] * (1 - sample.weight)
-                        + grid.values[bottom + index] * sample.weight
+        paper.forEachRow(height: height) { y, line in
+            let row = pixels + y * bytesPerRow
+            for x in 0..<width {
+                let pixel = row + x * 4
+                let background = paper.color(line, x)
+                var red = Float(pixel[0]) / background.red
+                var green = Float(pixel[1]) / background.green
+                var blue = Float(pixel[2]) / background.blue
+                let replacement = replacements?[y * width + x] ?? 0
+                if replacement > 0 {
+                    red = Float(replacement - 1) / 254
+                    green = red
+                    blue = red
                 }
 
-                let row = pixels + y * bytesPerRow
-                for x in 0..<width {
-                    let pixel = row + x * 4
-                    let left = leftColumn[x]
-                    let right = rightColumn[x]
-                    let weight = columnWeight[x]
-                    let red = Float(pixel[0]) / (line[left] * (1 - weight) + line[right] * weight)
-                    let green = Float(pixel[1]) / (line[left + 1] * (1 - weight) + line[right + 1] * weight)
-                    let blue = Float(pixel[2]) / (line[left + 2] * (1 - weight) + line[right + 2] * weight)
+                switch output {
+                case .untouched:
+                    guard replacement > 0 else { continue }
+                    pixel[0] = UInt8(min(255, red * background.red))
+                    pixel[1] = UInt8(min(255, green * background.green))
+                    pixel[2] = UInt8(min(255, blue * background.blue))
+                case .color:
+                    pixel[0] = tone[toneIndex(red)]
+                    pixel[1] = tone[toneIndex(green)]
+                    pixel[2] = tone[toneIndex(blue)]
+                case .grayscale, .blackWhite:
+                    let value = tone[toneIndex(0.299 * red + 0.587 * green + 0.114 * blue)]
+                    pixel[0] = value
+                    pixel[1] = value
+                    pixel[2] = value
+                }
+            }
+        }
+    }
 
-                    if output == .color {
-                        pixel[0] = tone[toneIndex(red)]
-                        pixel[1] = tone[toneIndex(green)]
-                        pixel[2] = tone[toneIndex(blue)]
-                    } else {
-                        let value = tone[toneIndex(0.299 * red + 0.587 * green + 0.114 * blue)]
-                        pixel[0] = value
-                        pixel[1] = value
-                        pixel[2] = value
+    /// Gộp phần mực tự nhận ra với phần người dùng tô tay.
+    private static func findErased(
+        _ erasing: Erasing,
+        pixels: UnsafeMutablePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        paper: Paper
+    ) -> [UInt8] {
+        var result: [UInt8]
+        if erasing.colors.isEmpty {
+            result = [UInt8](repeating: 0, count: width * height)
+        } else {
+            var absorbed = [UInt8](repeating: 0, count: width * height * 3)
+            absorbed.withUnsafeMutableBufferPointer { buffer in
+                let target = buffer.baseAddress!
+                paper.forEachRow(height: height) { y, line in
+                    let row = pixels + y * bytesPerRow
+                    for x in 0..<width {
+                        let pixel = row + x * 4
+                        let background = paper.color(line, x)
+                        let place = target + (y * width + x) * 3
+                        place[0] = UInt8(max(0, 1 - Float(pixel[0]) / background.red) * 255)
+                        place[1] = UInt8(max(0, 1 - Float(pixel[1]) / background.green) * 255)
+                        place[2] = UInt8(max(0, 1 - Float(pixel[2]) / background.blue) * 255)
                     }
                 }
             }
+            result = InkEraser.replacements(
+                absorbed: absorbed, width: width, height: height, colors: erasing.colors
+            )
+        }
+        if let brush = erasing.brush, brush.count == result.count {
+            for index in result.indices where brush[index] > 0 {
+                result[index] = brush[index] == Erasing.erased ? 255 : 0
+            }
+        }
+        return result
+    }
+
+    /// Màu giấy trống tại từng điểm ảnh, nội suy từ lưới nền.
+    private struct Paper {
+        private let grid: Grid
+        private let left: [Int]
+        private let right: [Int]
+        private let weight: [Float]
+
+        init(grid: Grid, width: Int) {
+            self.grid = grid
+            // Vị trí nội suy theo chiều ngang giống nhau ở mọi hàng nên chỉ tính một lần.
+            let samples = (0..<width).map { grid.sample($0, count: grid.columns) }
+            left = samples.map { $0.low * 3 }
+            right = samples.map { $0.high * 3 }
+            weight = samples.map { $0.weight }
+        }
+
+        /// Duyệt song song các hàng; `line` là nền của hàng đó, dùng với `color`.
+        func forEachRow(height: Int, _ body: (_ y: Int, _ line: [Float]) -> Void) {
+            let rowsPerStrip = 64
+            let strips = (height + rowsPerStrip - 1) / rowsPerStrip
+            DispatchQueue.concurrentPerform(iterations: strips) { strip in
+                var line = [Float](repeating: 0, count: grid.columns * 3)
+                for y in (strip * rowsPerStrip)..<min(height, (strip + 1) * rowsPerStrip) {
+                    let sample = grid.sample(y, count: grid.rows)
+                    let top = sample.low * grid.columns * 3
+                    let bottom = sample.high * grid.columns * 3
+                    for index in 0..<line.count {
+                        line[index] = grid.values[top + index] * (1 - sample.weight)
+                            + grid.values[bottom + index] * sample.weight
+                    }
+                    body(y, line)
+                }
+            }
+        }
+
+        @inline(__always)
+        func color(_ line: [Float], _ x: Int) -> (red: Float, green: Float, blue: Float) {
+            let left = self.left[x], right = self.right[x], weight = self.weight[x]
+            return (
+                line[left] * (1 - weight) + line[right] * weight,
+                line[left + 1] * (1 - weight) + line[right + 1] * weight,
+                line[left + 2] * (1 - weight) + line[right + 2] * weight
+            )
         }
     }
 
