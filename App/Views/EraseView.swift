@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Xoá chữ viết tay: tự xoá theo màu mực, hoặc tô tay với bút đen và bút chì.
+/// Xoá chữ viết tay: tự xoá theo loại bút, rồi tô tay để xoá thêm hoặc lấy lại chỗ xoá nhầm.
 struct EraseView: View {
     private enum Tool: String, CaseIterable, Identifiable {
         case look, erase, restore
@@ -200,7 +200,6 @@ struct EraseView: View {
     private var controls: some View {
         VStack(spacing: 14) {
             HStack(spacing: 8) {
-                Text("Tự xoá").font(.subheadline).foregroundStyle(.secondary)
                 ForEach(InkColor.allCases) { color in
                     Toggle(color.title, isOn: binding(for: color))
                         .toggleStyle(.button)
@@ -217,8 +216,7 @@ struct EraseView: View {
 
             HStack(spacing: 12) {
                 if tool == .look {
-                    Text("Bút đen, bút chì cùng màu chữ in: chọn Bút xoá rồi tô lên nét chữ. "
-                        + "Chụm hai ngón để phóng to.")
+                    Text(hint)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -236,6 +234,12 @@ struct EraseView: View {
         }
         .padding()
         .background(.bar)
+    }
+
+    private var hint: String {
+        erasure.colors.contains(.black)
+            ? "Bút đen giống màu chữ in nên có thể nhầm: xem kỹ, tô Lấy lại chỗ mất, tô Bút xoá chỗ sót."
+            : "Chọn loại bút cần xoá. Còn sót thì tô bằng Bút xoá. Chụm hai ngón để phóng to."
     }
 
     private func binding(for color: InkColor) -> Binding<Bool> {

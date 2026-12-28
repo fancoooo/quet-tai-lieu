@@ -115,8 +115,63 @@ final class ErasingTests: XCTestCase {
 
     func testPageWithoutHandwritingIsUntouched() throws {
         let before = try clean(form())
-        let after = try clean(form(), Erasure(colors: Set(InkColor.allCases)))
-        XCTAssertLessThan(compare(after, to: before, before: before).lost, 0.002)
+        let colored = try clean(form(), Erasure(colors: [.blue, .red, .green]))
+        XCTAssertLessThan(compare(colored, to: before, before: before).lost, 0.002)
+        // Bút đen nhận theo hình dáng nên cho phép nhầm một chút.
+        let lost = compare(try clean(form(), Erasure(colors: [.black])), to: before, before: before).lost
+        print("Xoá mực đen trên trang không có chữ viết tay: nét in mất \(lost)")
+        XCTAssertLessThan(lost, 0.02)
+    }
+
+    // MARK: - Bút đen
+
+    /// Trang đề thi khổ A4 in chữ có chân; tuỳ chọn thêm bài làm viết tay bằng bút đen.
+    private func exam(answered: Bool) -> CGImage {
+        let size = CGSize(width: 2120, height: 3000)
+        return TestImages.draw(size) { context in
+            context.setFillColor(UIColor(red: 0.93, green: 0.92, blue: 0.89, alpha: 1).cgColor)
+            context.fill(CGRect(origin: .zero, size: size))
+            func write(_ text: String, _ font: String, _ height: CGFloat, _ x: CGFloat, _ y: CGFloat, _ gray: CGFloat) {
+                (text as NSString).draw(
+                    at: CGPoint(x: x, y: y),
+                    withAttributes: [
+                        .font: UIFont(name: font, size: height) ?? UIFont.italicSystemFont(ofSize: height),
+                        .foregroundColor: UIColor(white: gray, alpha: 1),
+                    ]
+                )
+            }
+            write("ĐỀ KIỂM TRA CUỐI HỌC KÌ I", "TimesNewRomanPS-BoldMT", 54, 640, 200, 0.12)
+            for row in 0..<8 {
+                let y = 420 + CGFloat(row) * 300
+                write("Câu \(row + 1). Tính chu vi và diện tích của mảnh vườn hình chữ nhật có chiều",
+                      "TimesNewRomanPSMT", 48, 220, y, 0.12)
+                write("dài 25 m, chiều rộng 12 m. Hỏi phần đất còn lại trồng được bao nhiêu cây?",
+                      "TimesNewRomanPSMT", 48, 220, y + 70, 0.12)
+                if answered {
+                    let hands = ["BradleyHandITCTT-Bold", "Noteworthy-Light", "SnellRoundhand", "ChalkboardSE-Light"]
+                    write("Dap so: \(row * 137 + 246) met vuong", hands[row % hands.count], 84, 420, y + 150, 0.2)
+                }
+            }
+        }
+    }
+
+    func testBlackHandwritingIsErasedByShape() throws {
+        let page = exam(answered: true)
+        let start = Date()
+        let result = try clean(page, Erasure(colors: [.black]))
+        let seconds = Date().timeIntervalSince(start)
+        let score = compare(result, to: try clean(exam(answered: false)), before: try clean(page))
+        print("Xoá mực đen: vết còn \(score.left), nét in mất \(score.lost), \(seconds) giây")
+        XCTAssertLessThan(score.left, 0.25)
+        XCTAssertLessThan(score.lost, 0.02)
+    }
+
+    /// Mạng trên iPhone phải cho cùng kết quả với bản dùng lúc huấn luyện.
+    func testNetworkMatchesTraining() throws {
+        let network = try XCTUnwrap(HandwritingNetwork.shared, "thiếu Handwriting.bin")
+        let space = HandwritingNetwork.Workspace(network)
+        for index in space.input.indices { space.input[index] = Float((index * 37 + index / 64 * 11) % 256) / 255 }
+        XCTAssertEqual(network.score(space), network.expectedCheck, accuracy: 0.01)
     }
 
     /// Kiểu Ảnh gốc: chỗ có mực thành màu giấy, phần còn lại không đổi.

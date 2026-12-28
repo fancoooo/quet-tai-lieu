@@ -2,234 +2,293 @@ import Foundation
 
 /// Xoá nét bút màu mà vẫn giữ chữ in đen, kể cả chỗ hai thứ đè lên nhau.
 ///
+/// Trên ảnh chụp thật, bút bi xanh chỉ hơi ngả xanh, nét mảnh thì gần như xám. Vì vậy không xét từng
+/// điểm ảnh mà xét cả nét liền: nét nào tính chung ngả màu mực hơn chữ in của chính trang đó thì xoá.
+///
 /// Mực màu chỉ hút một phần ánh sáng: nhìn qua kênh xanh dương, nét bút xanh khá sáng còn chữ in
 /// thì vẫn đen. Nhờ vậy có thể "nhìn xuyên" lớp mực để giữ lại nét in bên dưới.
-/// Bút đen và bút chì cùng màu với chữ in nên không nhận ra được bằng cách này.
+/// Bút đen cùng màu với chữ in nên phải nhận bằng hình dáng, xem `HandwritingFinder`.
 enum InkEraser {
+    // Các ngưỡng dưới đây chọn bằng cách đo trên ảnh chụp thật và trên trang mô phỏng.
+    // Kích thước tính theo ảnh có cạnh dài 3000 điểm.
+
+    /// Độ tối (0...255) từ mức này trở lên mới là nét mực.
+    private static let inkDarkness: UInt8 = 36
+    /// Điểm ảnh ngả màu ít nhất chừng này mới được gom vào nét.
+    private static let pointTint: Float = 0.05
+    /// Nét ngả màu yếu (so với ngưỡng của màu đó) chỉ bị xoá khi nằm sát một nét rõ màu.
+    private static let weakTint: Float = 0.7
+    private static let weakReach: Float = 40
+    /// Nét phải có ít nhất chừng này điểm ảnh.
+    private static let strokeSize: Float = 30
+    /// Vùng tô kín như con dấu, hình vẽ tô đậm thì không phải nét bút.
+    private static let solidRadius: Float = 10
+    private static let solidShare: Float = 0.8
+    /// Độ sáng so với mực: dưới mức đầu là có nét in bên dưới, trên mức sau là chỉ có mực.
+    private static let printedBelow: Float = 0.6
+    private static let clearAbove: Float = 0.8
+
+    /// Cách nhận một màu mực.
+    private struct Pen {
+        /// Hai kênh màu bị mực hút, và kênh được mực cho đi qua.
+        let absorbed: (Int, Int)
+        let passed: Int
+        /// Độ ngả màu trung bình tối thiểu của cả nét.
+        let tint: Float
+
+        init?(_ color: InkColor) {
+            switch color {
+            case .blue:
+                absorbed = (0, 1)
+                passed = 2
+                tint = 0.1
+            case .red:
+                absorbed = (1, 2)
+                passed = 0
+                tint = 0.2
+            case .green:
+                absorbed = (0, 2)
+                passed = 1
+                tint = 0.14
+            case .black:
+                return nil
+            }
+        }
+    }
+
     /// - Parameter absorbed: 3 byte mỗi điểm ảnh (R, G, B), 0 là giấy trắng, 255 là đen.
     /// - Returns: 1 byte mỗi điểm ảnh: 0 là giữ nguyên, 1...255 là độ sáng mới (255 là giấy trắng).
     static func replacements(absorbed: [UInt8], width: Int, height: Int, colors: Set<InkColor>) -> [UInt8] {
-        var result = [UInt8](repeating: 0, count: width * height)
-        guard !colors.isEmpty, width > 0, height > 0, absorbed.count == width * height * 3 else { return result }
-
-        // Các bán kính tính theo ảnh có cạnh dài 3000 điểm.
+        let count = width * height
+        let pens = colors.compactMap(Pen.init)
+        guard !pens.isEmpty, width > 0, height > 0, absorbed.count == count * 3 else {
+            return [UInt8](repeating: 0, count: count)
+        }
         let scale = Float(max(width, height)) / 3000
-        let page = Page(
-            width: width,
-            height: height,
-            grow: max(2, Int((4 * scale).rounded())),
-            window: max(2, Int((4 * scale).rounded())),
-            level: max(4, Int((12 * scale).rounded())),
-            blue: colors.contains(.blue),
-            red: colors.contains(.red),
-            green: colors.contains(.green)
-        )
-        let rowsPerStrip = 128
-        let strips = (height + rowsPerStrip - 1) / rowsPerStrip
-        absorbed.withUnsafeBufferPointer { source in
-            result.withUnsafeMutableBufferPointer { target in
-                let input = source.baseAddress!
-                let output = target.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: strips) { strip in
-                    let first = strip * rowsPerStrip
-                    erase(input, output, page, rows: first..<min(height, first + rowsPerStrip))
+        func radius(_ size: Float, atLeast least: Int) -> Int { max(least, Int((size * scale).rounded())) }
+
+        // Lượng ánh sáng bị hút ở kênh tối nhất và kênh sáng nhất.
+        let darkness = Plane<UInt8>(count, 0)
+        let lightness = Plane<UInt8>(count, 255)
+        Windows.forEachStrip(height) { rows in
+            for index in rows.lowerBound * width..<rows.upperBound * width {
+                let red = absorbed[index * 3], green = absorbed[index * 3 + 1], blue = absorbed[index * 3 + 2]
+                darkness[index] = max(red, max(green, blue))
+                lightness[index] = 255 - min(red, min(green, blue))
+            }
+        }
+
+        // Điểm có thể thuộc một nét bút: đủ tối và không nằm trong mảng tô kín.
+        let isStroke = Plane<Bool>(count, false)
+        let solidRadius = radius(Self.solidRadius, atLeast: 4)
+        let solidCount = Float((2 * solidRadius + 1) * (2 * solidRadius + 1)) * solidShare
+        Windows.forEachStrip(height) { rows in
+            let first = rows.lowerBound * width
+            let dark = Windows.sums(rows, width: width, height: height, radius: solidRadius) {
+                darkness[$0] > 51 ? 1 : 0
+            }
+            for offset in dark.indices {
+                isStroke[first + offset] = darkness[first + offset] > inkDarkness && Float(dark[offset]) < solidCount
+            }
+        }
+
+        // 1. Tìm lõi các nét ngả màu.
+        let tint = Plane<Int8>(count, -127)
+        let core = Plane<Bool>(count, false)
+        let strength = Plane<UInt8>(count, 0)
+        for pen in pens {
+            let own = Plane<Int8>(count, 0)
+            measureTint(
+                of: pen, absorbed: absorbed, darkness: darkness, width: width, height: height,
+                radius: radius(1.4, atLeast: 1), into: own
+            )
+            let strokes = Blobs(width: width, height: height) {
+                isStroke[$0] && Float(own[$0]) > pointTint * 127
+            }
+            var sizes = [Int](repeating: 0, count: strokes.count)
+            var tints = sizes
+            var weights = sizes
+            for run in strokes.runs {
+                sizes[run.blob] += run.end - run.start
+                for index in run.start..<run.end {
+                    let weight = Int(darkness[index])
+                    tints[run.blob] += Int(own[index]) * weight
+                    weights[run.blob] += weight
                 }
             }
+            let average = strokes.indices.map { Float(tints[$0]) / Float(max(1, weights[$0])) / 127 }
+            let least = strokeSize * scale * scale
+            var accepted = strokes.indices.map { blob -> Bool in
+                // Nét càng ngắn càng dễ nhầm nên phải rõ màu hơn.
+                let needed = Float(sizes[blob]) < 4 * least ? pen.tint * 1.15 : pen.tint
+                return Float(sizes[blob]) >= least && average[blob] >= needed
+            }
+
+            let clear = Plane<Bool>(count, false)
+            for run in strokes.runs where accepted[run.blob] {
+                for index in run.start..<run.end { clear[index] = true }
+            }
+            let isClose = Plane<Bool>(count, false)
+            Windows.forEachStrip(height) { rows in
+                let first = rows.lowerBound * width
+                let near = Windows.sums(
+                    rows, width: width, height: height, radius: radius(weakReach, atLeast: 8)
+                ) { clear[$0] ? 1 : 0 }
+                for offset in near.indices where near[offset] > 0 { isClose[first + offset] = true }
+            }
+            for run in strokes.runs where !accepted[run.blob] {
+                guard Float(sizes[run.blob]) >= least / 2, average[run.blob] >= pen.tint * weakTint else { continue }
+                if (run.start..<run.end).contains(where: { isClose[$0] }) { accepted[run.blob] = true }
+            }
+
+            for run in strokes.runs where accepted[run.blob] {
+                let level = UInt8(min(255, average[run.blob] * 255))
+                for index in run.start..<run.end {
+                    core[index] = true
+                    strength[index] = level
+                }
+            }
+            for index in 0..<count { tint[index] = max(tint[index], own[index]) }
         }
-        return result
-    }
 
-    private struct Page {
-        let width: Int
-        let height: Int
-        /// Khoảng cách từ lõi nét bút ra tới viền mờ của nó.
-        let grow: Int
-        /// Vùng xét màu chung quanh, để viền màu mảnh do ống kính quanh chữ đen tự triệt tiêu.
-        let window: Int
-        /// Vùng ước lượng độ sáng của mực.
-        let level: Int
-        let blue: Bool
-        let red: Bool
-        let green: Bool
-
-        func wants(_ color: InkColor?) -> Bool {
-            switch color {
-            case .blue: return blue
-            case .red: return red
-            case .green: return green
-            case nil: return false
+        // 2. Độ sáng của riêng lớp mực: chỉ tính trên phần sáng của nét, vì phần tối có chữ in bên dưới.
+        let isClear = Plane<Bool>(count, false)
+        let levelRadius = radius(14, atLeast: 5)
+        func weight(_ index: Int) -> Int32 { (Int32(darkness[index]) * Int32(darkness[index])) >> 8 }
+        Windows.forEachStrip(height) { rows in
+            let first = rows.lowerBound * width
+            let weights = Windows.sums(rows, width: width, height: height, radius: levelRadius) {
+                core[$0] ? weight($0) : 0
+            }
+            let lights = Windows.sums(rows, width: width, height: height, radius: levelRadius) {
+                core[$0] ? weight($0) * Int32(lightness[$0]) : 0
+            }
+            for offset in weights.indices where core[first + offset] {
+                isClear[first + offset] = Int32(lightness[first + offset]) * weights[offset] >= lights[offset]
             }
         }
-    }
-
-    // Các ngưỡng dưới đây chọn bằng cách đo trên ảnh mô phỏng có bóng, nhiễu và nén JPEG.
-    private static let coreSaturation: Float = 0.15
-    private static let vividSaturation: Float = 0.4
-    private static let surroundingSaturation: Float = 0.14
-    private static let edgeSaturation: Float = 0.05
-    private static let coreDarkness: Int32 = 31
-    private static let lightPixel: Int32 = 115
-
-    /// Xử lý một dải ngang. Dải được nới thêm hai phía để kết quả không phụ thuộc cách chia dải.
-    private static func erase(
-        _ absorbed: UnsafePointer<UInt8>,
-        _ output: UnsafeMutablePointer<UInt8>,
-        _ page: Page,
-        rows: Range<Int>
-    ) {
-        let width = page.width
-        let margin = page.level + page.window + 1
-        let top = max(0, rows.lowerBound - margin)
-        let height = min(page.height, rows.upperBound + margin) - top
-        let count = width * height
-        let pixels = absorbed + top * width * 3
-
-        var red = [Int32](repeating: 0, count: count)
-        var green = red
-        var blue = red
-        for index in 0..<count {
-            red[index] = Int32(pixels[index * 3])
-            green[index] = Int32(pixels[index * 3 + 1])
-            blue[index] = Int32(pixels[index * 3 + 2])
+        var totalWeight = 0, totalLight = 0
+        for index in 0..<count where isClear[index] {
+            totalWeight += Int(weight(index))
+            totalLight += Int(weight(index)) * Int(lightness[index])
         }
-        let nearRed = boxSum(red, width, height, radius: 1)
-        let nearGreen = boxSum(green, width, height, radius: 1)
-        let nearBlue = boxSum(blue, width, height, radius: 1)
-        red = boxSum(red, width, height, radius: page.window)
-        green = boxSum(green, width, height, radius: page.window)
-        blue = boxSum(blue, width, height, radius: page.window)
-
-        // 1. Điểm có màu mực rõ rệt, và cả vùng chung quanh cũng ngả màu đó.
-        var colored = [Int32](repeating: 0, count: count)
-        for index in 0..<count {
-            let r = nearRed[index], g = nearGreen[index], b = nearBlue[index]
-            guard max(r, max(g, b)) >= coreDarkness * 9 else { continue }
-            let color = inkColor(r, g, b)
-            guard page.wants(color) else { continue }
-            let needed = color == .blue ? coreSaturation : vividSaturation
-            guard
-                saturation(r, g, b) > needed,
-                saturation(red[index], green[index], blue[index]) > surroundingSaturation,
-                page.wants(inkColor(red[index], green[index], blue[index]))
-            else { continue }
-            colored[index] = 1
-        }
-
-        // 2. Lõi nét bút: điểm màu đứng thành đám, không phải nhiễu hay viền mảnh.
-        let neighbours = boxSum(colored, width, height, radius: 1)
-        var core = [Int32](repeating: 0, count: count)
-        var weights = core
-        var brightness = core
-        for index in 0..<count where colored[index] == 1 && neighbours[index] >= 5 {
-            let r = Int32(pixels[index * 3]), g = Int32(pixels[index * 3 + 1]), b = Int32(pixels[index * 3 + 2])
-            let darkness = max(r, max(g, b))
-            // Điểm đậm có trọng số lớn hơn, để viền nhạt không làm lệch độ sáng của mực.
-            let weight = (darkness * darkness) >> 8
-            core[index] = 1
-            weights[index] = weight
-            brightness[index] = weight * (255 - min(r, min(g, b)))
-        }
-        core = boxSum(core, width, height, radius: page.grow)
-        weights = boxSum(weights, width, height, radius: page.level)
-        brightness = boxSum(brightness, width, height, radius: page.level)
+        guard totalWeight > 0 else { return [UInt8](repeating: 0, count: count) }
+        let usualLight = 0.95 * Float(totalLight) / Float(totalWeight)
 
         // 3. Chia độ sáng từng điểm cho độ sáng của mực: gần 1 là chỉ có mực, thấp hẳn là có nét in bên dưới.
-        for y in rows {
-            for x in 0..<width {
-                let index = (y - top) * width + x
-                guard core[index] > 0 else { continue }
-                let r = Int32(pixels[index * 3]), g = Int32(pixels[index * 3 + 1]), b = Int32(pixels[index * 3 + 2])
-                let isInk = saturation(nearRed[index], nearGreen[index], nearBlue[index]) > edgeSaturation
-                    && page.wants(inkColor(nearRed[index], nearGreen[index], nearBlue[index]))
-                guard isInk || max(r, max(g, b)) <= lightPixel else { continue }
+        let result = Plane<UInt8>(count, 0)
+        let isTouched = Plane<Bool>(count, false)
+        Windows.forEachStrip(height) { rows in
+            func sums(_ radius: Int, _ value: (Int) -> Int32) -> [Int32] {
+                Windows.sums(rows, width: width, height: height, radius: radius, value: value)
+            }
+            let first = rows.lowerBound * width
+            let grow = radius(5, atLeast: 2)
+            let near = sums(grow) { core[$0] ? 1 : 0 }
+            let strengths = sums(grow) { Int32(strength[$0]) }
+            let touching = sums(radius(3, atLeast: 2)) { core[$0] ? 1 : 0 }
+            let weights = sums(levelRadius) { isClear[$0] ? weight($0) : 0 }
+            let lights = sums(levelRadius) { isClear[$0] ? weight($0) * Int32(lightness[$0]) : 0 }
+            for offset in near.indices {
+                let index = first + offset
+                isTouched[index] = touching[offset] > 0
+                guard near[offset] > 0 else { continue }
+                // Chữ in nằm sát nét bút: tối mà không ngả màu.
+                let nearTint = Float(strengths[offset]) / Float(near[offset]) / 255
+                if !core[index], darkness[index] > 89, Float(tint[index]) / 127 < 0.4 * nearTint { continue }
 
-                let ink = weights[index] > 0 ? Float(brightness[index]) / Float(weights[index]) : 255
-                let value = Float(255 - min(r, min(g, b))) / max(38, ink)
-                let clear = min(1, max(0, (value - 0.55) / 0.2))
-                let brightened = min(1, value + (1 - value) * clear)
-                output[y * width + x] = UInt8(1 + brightened * 254)
+                let localLight = weights[offset] > 0 ? Float(lights[offset]) / Float(weights[offset]) : 255
+                let value = Float(lightness[index]) / max(38, max(usualLight, localLight))
+                let clear = min(1, max(0, (value - printedBelow) / (clearAbove - printedBelow)))
+                result[index] = UInt8(1 + 254 * min(1, value + (1 - value) * clear))
             }
         }
+
+        removeTails(
+            result, touching: isTouched, darkness: darkness, tint: tint,
+            width: width, height: height, area: scale * scale
+        )
+        return result.array
     }
 
-    // MARK: - Màu mực
-
-    /// Độ đậm màu tính trên lượng ánh sáng bị hút nên không phụ thuộc nét dày hay mảnh.
-    @inline(__always)
-    private static func saturation(_ red: Int32, _ green: Int32, _ blue: Int32) -> Float {
-        let high = max(red, max(green, blue))
-        guard high > 0 else { return 0 }
-        return Float(high - min(red, min(green, blue))) / Float(high)
-    }
-
-    /// Màu mực suy từ lượng ánh sáng bị hút ở ba kênh; `nil` nếu là màu xám hoặc vàng.
-    @inline(__always)
-    private static func inkColor(_ red: Int32, _ green: Int32, _ blue: Int32) -> InkColor? {
-        let low = min(red, min(green, blue))
-        let range = Float(max(red, max(green, blue)) - low)
-        guard range > 0 else { return nil }
-        var hue: Float
-        if low == red {
-            hue = Float(blue - green) / range
-        } else if low == green {
-            hue = Float(red - blue) / range + 2
-        } else {
-            hue = Float(green - red) / range + 4
+    /// Độ ngả màu mực (-127...127) của từng điểm, lấy chữ in của chính trang này làm mốc 0: giấy vàng
+    /// hay đèn vàng làm cả mực đen cũng ngả vàng.
+    private static func measureTint(
+        of pen: Pen, absorbed: [UInt8], darkness: Plane<UInt8>, width: Int, height: Int, radius: Int,
+        into target: Plane<Int8>
+    ) {
+        Windows.forEachStrip(height) { rows in
+            let first = rows.lowerBound * width
+            func channel(_ number: Int) -> [Int32] {
+                Windows.sums(rows, width: width, height: height, radius: radius) { Int32(absorbed[$0 * 3 + number]) }
+            }
+            let one = channel(pen.absorbed.0), two = channel(pen.absorbed.1), passed = channel(pen.passed)
+            for offset in one.indices {
+                let highest = max(one[offset], max(two[offset], passed[offset]))
+                guard highest > 0 else { continue }
+                let difference = Float(one[offset] + two[offset]) / 2 - Float(passed[offset])
+                target[first + offset] = Int8((127 * difference / Float(highest)).rounded())
+            }
         }
-        hue *= 60
-        if hue < 0 { hue += 360 }
-        switch hue {
-        case 70..<170: return .green
-        case 170..<300: return .blue
-        case 300...: return .red
-        case ..<50: return .red
-        default: return nil
+
+        var histogram = [Int](repeating: 0, count: 256)
+        for index in 0..<target.count where darkness[index] > 100 { histogram[Int(target[index]) + 128] += 1 }
+        let total = histogram.reduce(0, +)
+        guard total > 0 else { return }
+        var middle = 0, passed = histogram[0]
+        while middle < 255, passed * 2 < total {
+            middle += 1
+            passed += histogram[middle]
         }
+        let usual = min(0, max(-8, middle - 128))
+        guard usual < 0 else { return }
+        for index in 0..<target.count { target[index] = Int8(min(127, Int(target[index]) - usual)) }
     }
 
-    // MARK: - Tổng trong cửa sổ vuông
+    /// Dọn đuôi nét: phần còn thừa dính vào nét đã xoá mà nhạt hơn hẳn chữ in, hoặc vẫn ngả màu mực.
+    private static func removeTails(
+        _ result: Plane<UInt8>, touching: Plane<Bool>, darkness: Plane<UInt8>, tint: Plane<Int8>,
+        width: Int, height: Int, area: Float
+    ) {
+        func remaining(_ index: Int) -> UInt8 { result[index] > 0 ? 255 - result[index] : darkness[index] }
 
-    private static func boxSum(_ values: [Int32], _ width: Int, _ height: Int, radius: Int) -> [Int32] {
-        let count = width * height
-        var rows = [Int32](repeating: 0, count: count)
-        var result = rows
-        values.withUnsafeBufferPointer { input in
-            rows.withUnsafeMutableBufferPointer { output in
-                for y in 0..<height {
-                    let line = y * width
-                    var sum: Int32 = 0
-                    for x in 0..<min(radius, width) { sum += input[line + x] }
-                    for x in 0..<width {
-                        if x + radius < width { sum += input[line + x + radius] }
-                        if x > radius { sum -= input[line + x - radius - 1] }
-                        output[line + x] = sum
-                    }
+        // Độ tối thường gặp của chữ in trên trang.
+        var histogram = [Int](repeating: 0, count: 256)
+        for index in 0..<result.count where darkness[index] > 64 { histogram[Int(darkness[index])] += 1 }
+        let total = Float(histogram.reduce(0, +))
+        var printed = 0, passed = 0
+        while printed < 255, Float(passed) < total * 0.6 {
+            passed += histogram[printed]
+            printed += 1
+        }
+
+        let pieces = Blobs(width: width, height: height) { remaining($0) > 31 }
+        var touches = [Bool](repeating: false, count: pieces.count)
+        var sizes = [Int](repeating: 0, count: pieces.count)
+        var darks = sizes, tints = sizes, weights = sizes
+        for run in pieces.runs {
+            sizes[run.blob] += run.end - run.start
+            for index in run.start..<run.end {
+                if touching[index] { touches[run.blob] = true }
+                darks[run.blob] += Int(remaining(index))
+                if result[index] == 0 {
+                    let weight = Int(darkness[index])
+                    tints[run.blob] += Int(tint[index]) * weight
+                    weights[run.blob] += weight
                 }
             }
         }
-        // Cộng dồn cả hàng một lúc để đọc bộ nhớ tuần tự.
-        var sums = [Int32](repeating: 0, count: width)
-        rows.withUnsafeBufferPointer { input in
-            result.withUnsafeMutableBufferPointer { output in
-                sums.withUnsafeMutableBufferPointer { sum in
-                    for y in 0..<min(radius, height) {
-                        for x in 0..<width { sum[x] += input[y * width + x] }
-                    }
-                    for y in 0..<height {
-                        if y + radius < height {
-                            let entering = (y + radius) * width
-                            for x in 0..<width { sum[x] += input[entering + x] }
-                        }
-                        if y > radius {
-                            let leaving = (y - radius - 1) * width
-                            for x in 0..<width { sum[x] -= input[leaving + x] }
-                        }
-                        let line = y * width
-                        for x in 0..<width { output[line + x] = sum[x] }
-                    }
-                }
-            }
+        for run in pieces.runs where touches[run.blob] {
+            let size = Float(sizes[run.blob])
+            let isFaint = Float(darks[run.blob]) / size < 0.62 * Float(printed) && size < 900 * area
+            let isTinted = weights[run.blob] > 0 && size < 250 * area
+                && Float(tints[run.blob]) / Float(weights[run.blob]) > 0.03 * 127
+            guard isFaint || isTinted else { continue }
+            for index in run.start..<run.end { result[index] = 255 }
         }
-        return result
     }
+}
+
+private extension Blobs {
+    var indices: Range<Int> { 0..<count }
 }

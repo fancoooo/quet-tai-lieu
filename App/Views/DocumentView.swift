@@ -75,13 +75,14 @@ struct DocumentView: View {
         .confirmationDialog(
             "Xoá chữ viết tay ở mọi trang", isPresented: $showsErase, titleVisibility: .visible
         ) {
-            Button("Xoá mực xanh") { eraseInk([.blue]) }
-            Button("Xoá mực xanh và mực đỏ") { eraseInk([.blue, .red]) }
+            Button("Xoá bút xanh") { eraseInk([.blue]) }
+            Button("Xoá bút xanh và bút đen") { eraseInk([.blue, .black]) }
+            Button("Xoá bút xanh, đen và đỏ") { eraseInk([.blue, .black, .red]) }
             Button("Lấy lại chữ viết tay") { eraseInk(nil) }
             Button("Huỷ", role: .cancel) {}
         } message: {
-            Text("Xoá mực đỏ sẽ xoá cả con dấu đỏ. Với bút đen hoặc bút chì, hãy mở từng trang, "
-                + "chọn Xoá viết tay rồi tô lên nét chữ.")
+            Text("Bút đen giống màu chữ in nên có thể nhầm: hãy xem lại từng trang, chỗ nào sai thì mở "
+                + "Xoá viết tay để sửa. Xoá bút đỏ sẽ xoá cả con dấu đỏ.")
         }
         .alert("Đổi tên tài liệu", isPresented: $showsRename) {
             TextField("Tên tài liệu", text: $newTitle)

@@ -109,6 +109,9 @@ enum PaperCleaner {
             result = InkEraser.replacements(
                 absorbed: absorbed, width: width, height: height, colors: erasing.colors
             )
+            if erasing.colors.contains(.black) {
+                eraseByShape(&result, absorbed: absorbed, width: width, height: height)
+            }
         }
         if let brush = erasing.brush, brush.count == result.count {
             for index in result.indices where brush[index] > 0 {
@@ -116,6 +119,19 @@ enum PaperCleaner {
             }
         }
         return result
+    }
+
+    /// Xoá nét viết tay cùng màu chữ in, xét trên phần còn lại sau khi đã xoá mực màu.
+    private static func eraseByShape(_ result: inout [UInt8], absorbed: [UInt8], width: Int, height: Int) {
+        let darkness = result.indices.map { index -> UInt8 in
+            if result[index] > 0 { return 255 - result[index] }
+            let red = Int(absorbed[index * 3]), green = Int(absorbed[index * 3 + 1]), blue = Int(absorbed[index * 3 + 2])
+            return UInt8((red * 299 + green * 587 + blue * 114) / 1000)
+        }
+        guard let isHandwritten = HandwritingFinder.find(darkness: darkness, width: width, height: height) else {
+            return
+        }
+        for index in result.indices where isHandwritten[index] { result[index] = 255 }
     }
 
     /// Màu giấy trống tại từng điểm ảnh, nội suy từ lưới nền.
@@ -239,7 +255,9 @@ enum PaperCleaner {
         // Phép đóng (giãn rồi co) lấp chữ đậm, con dấu nhưng giữ nguyên ranh giới của bóng.
         // Lưới được nới rộng trước để vùng sát mép giấy cũng được xử lý đúng.
         let radius = 3
-        let padding = radius * 2
+        // Cửa sổ rộng để nhận ra hình in tô đậm lớn hơn cửa sổ trên.
+        let wideRadius = 10
+        let padding = wideRadius * 2
         let paddedColumns = columns + padding * 2
         let paddedRows = rows + padding * 2
         var padded = [Float](repeating: 0, count: paddedColumns * paddedRows * 3)
@@ -253,8 +271,19 @@ enum PaperCleaner {
                 }
             }
         }
-        padded = slide(padded, columns: paddedColumns, rows: paddedRows, radius: radius, pick: max)
-        padded = slide(padded, columns: paddedColumns, rows: paddedRows, radius: radius, pick: min)
+        func close(_ radius: Int) -> [Float] {
+            let grown = slide(padded, columns: paddedColumns, rows: paddedRows, radius: radius, pick: max)
+            return slide(grown, columns: paddedColumns, rows: paddedRows, radius: radius, pick: min)
+        }
+        let wide = close(wideRadius)
+        padded = close(radius)
+        // Bóng đổ hiếm khi tối hơn hẳn giấy chung quanh; tối hẳn là hình tô đậm, nền lấy theo chung quanh.
+        for index in stride(from: 0, to: padded.count, by: 3) {
+            let here = padded[index] + padded[index + 1] + padded[index + 2]
+            let around = wide[index] + wide[index + 1] + wide[index + 2]
+            guard here < 0.6 * around else { continue }
+            for channel in 0..<3 { padded[index + channel] = wide[index + channel] }
+        }
         for row in 0..<rows {
             for column in 0..<columns {
                 for channel in 0..<3 {

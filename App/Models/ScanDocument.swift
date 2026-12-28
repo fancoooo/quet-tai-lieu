@@ -49,16 +49,17 @@ struct Quad: Codable, Equatable, Sendable {
     }
 }
 
-/// Màu mực bút có thể tự nhận ra để xoá. Bút đen, bút chì cùng màu chữ in nên phải tô tay.
+/// Loại mực bút có thể tự nhận ra để xoá: mực màu nhận theo màu, bút đen và bút chì nhận theo hình dáng nét.
 enum InkColor: String, Codable, CaseIterable, Identifiable, Sendable {
-    case blue, red, green
+    case blue, black, red, green
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .blue: return "Mực xanh"
-        case .red: return "Mực đỏ"
+        case .blue: return "Bút xanh"
+        case .black: return "Bút đen"
+        case .red: return "Bút đỏ"
         case .green: return "Xanh lá"
         }
     }
