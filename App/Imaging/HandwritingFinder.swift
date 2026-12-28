@@ -16,11 +16,12 @@ enum HandwritingFinder {
     /// Lớn hơn mức này là khung, hình vẽ hoặc chữ dính vòng khoanh, phải xét từng khúc.
     private static let glyphSize = 70
     private static let strokeReach = 9
-    private static let wordReach = (across: 34, down: 14)
+    private static let wordReach = (across: 60, down: 14)
     /// Sức kéo của các chữ bên cạnh lên một chữ.
-    private static let wordPull: Float = 1.6
+    private static let wordPull: Float = 1
     private static let rounds = 2
-    private static let threshold: Float = 0
+    /// Điểm từ mức này trở lên là nét viết tay; dưới 0 một chút để bắt cả nét còn phân vân.
+    private static let threshold: Float = -0.3
     /// Khoảng cách từ nét ra tới viền mờ của nó.
     private static let edge = 3
 
